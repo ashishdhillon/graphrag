@@ -4,6 +4,7 @@
 """A module containing run_workflow method definition."""
 
 import logging
+from collections import Counter
 
 import pandas as pd
 from graphrag_cache import Cache
@@ -85,6 +86,9 @@ async def _update_entities_and_relationships(
     merged_relationships_df = filter_orphan_relationships(
         merged_relationships_df, merged_entities_df
     )
+    merged_entities_df, merged_relationships_df = _recompute_degrees(
+        merged_entities_df, merged_relationships_df
+    )
 
     summarization_model_config = config.get_completion_model_config(
         config.summarize_descriptions.completion_model_id
@@ -117,3 +121,36 @@ async def _update_entities_and_relationships(
     )
 
     return merged_entities_df, merged_relationships_df, entity_id_mapping
+
+
+def _recompute_degrees(
+    entities_df: pd.DataFrame,
+    relationships_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Recompute undirected entity degrees and relationship combined degrees.
+
+    Normalizes each edge to an undirected pair and deduplicates, matching
+    ``finalize_graph._build_degree_map``, after orphan relationships have been
+    filtered out.
+    """
+    seen: set[tuple[str, str]] = set()
+    degree: Counter[str] = Counter()
+    for source, target in zip(
+        relationships_df["source"], relationships_df["target"], strict=True
+    ):
+        lo, hi = sorted((source, target))
+        if (lo, hi) not in seen:
+            seen.add((lo, hi))
+            degree[lo] += 1
+            degree[hi] += 1
+
+    entities_df = entities_df.copy()
+    relationships_df = relationships_df.copy()
+    entities_df["degree"] = (
+        entities_df["title"].map(degree).fillna(0).astype(int)
+    )
+    relationships_df["combined_degree"] = (
+        relationships_df["source"].map(degree).fillna(0).astype(int)
+        + relationships_df["target"].map(degree).fillna(0).astype(int)
+    )
+    return entities_df, relationships_df

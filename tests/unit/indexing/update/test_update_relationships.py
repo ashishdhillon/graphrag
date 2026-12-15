@@ -226,3 +226,64 @@ class TestUpdatePathOrphanFiltering:
         surviving_pairs = set(zip(filtered["source"], filtered["target"], strict=True))
         assert ("A", "REMOVED") not in surviving_pairs
         assert len(filtered) >= 1
+
+
+class TestRecomputeUndirectedDegrees:
+    """Tests for _recompute_degrees after merging and orphan filtering."""
+
+    def test_recomputes_stale_entity_degrees_and_combined_degrees(self):
+        """Entity degree and relationship combined_degree reflect post-merge graph."""
+        from graphrag.index.workflows.update_entities_relationships import (
+            _recompute_degrees,
+        )
+
+        entities = pd.DataFrame([
+            _finalized_entity_row("A", entity_id="e1", degree=99),
+            _finalized_entity_row("B", entity_id="e2", degree=99),
+            _finalized_entity_row("C", entity_id="e3", degree=99),
+            _finalized_entity_row("ISOLATED", entity_id="e4", degree=5),
+        ])
+        relationships = pd.DataFrame([
+            _finalized_relationship_row("A", "B", relationship_id="r1", combined_degree=0),
+            _finalized_relationship_row("B", "C", relationship_id="r2", combined_degree=0),
+        ])
+
+        updated_entities, updated_rels = _recompute_degrees(entities, relationships)
+
+        deg = dict(zip(updated_entities["title"], updated_entities["degree"], strict=True))
+        assert deg == {"A": 1, "B": 2, "C": 1, "ISOLATED": 0}
+        comb = dict(
+            zip(
+                zip(updated_rels["source"], updated_rels["target"], strict=True),
+                updated_rels["combined_degree"],
+                strict=True,
+            )
+        )
+        assert comb == {("A", "B"): 3, ("B", "C"): 3}
+
+    def test_deduplicates_undirected_reverse_edges_and_excludes_orphans(self):
+        """Reverse edges (A->B and B->A) count once, and filtered orphans do not inflate degrees."""
+        from graphrag.index.workflows.update_entities_relationships import (
+            _recompute_degrees,
+        )
+
+        entities = pd.DataFrame([
+            _finalized_entity_row("A", entity_id="e1", degree=10),
+            _finalized_entity_row("B", entity_id="e2", degree=10),
+        ])
+        old_rels = pd.DataFrame([
+            _finalized_relationship_row("A", "B", relationship_id="r1", human_readable_id=0),
+        ])
+        delta_rels = pd.DataFrame([
+            _finalized_relationship_row("B", "A", relationship_id="r2", human_readable_id=0),
+            _finalized_relationship_row("A", "GHOST", relationship_id="r3", human_readable_id=1),
+        ])
+
+        merged_rels = _update_and_merge_relationships(old_rels, delta_rels)
+        filtered_rels = filter_orphan_relationships(merged_rels, entities)
+        updated_entities, updated_rels = _recompute_degrees(entities, filtered_rels)
+
+        deg = dict(zip(updated_entities["title"], updated_entities["degree"], strict=True))
+        assert deg == {"A": 1, "B": 1}
+        assert list(updated_rels["combined_degree"]) == [2, 2]
+
